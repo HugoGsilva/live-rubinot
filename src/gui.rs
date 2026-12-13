@@ -376,6 +376,9 @@ fn rodape(ui: &mut egui::Ui, e: &Estado) {
             }
         });
     });
+    if ui.small_button("Abrir pasta do log").on_hover_text("Abre a pasta com o log.txt para enviar a quem ajuda com o app").clicked() {
+        abrir_pasta_do_log();
+    }
     ui.add_space(4.0);
     let ram = e.ram_mb.map_or(String::new(), |m| format!(" · em segundo plano: {m} MB de RAM"));
     ui.label(
@@ -386,6 +389,22 @@ fn rodape(ui: &mut egui::Ui, e: &Estado) {
         .size(11.0)
         .color(SUAVE),
     );
+}
+
+/// Explorer com o log.txt já selecionado (ou só a pasta, se o log ainda não existir)
+fn abrir_pasta_do_log() {
+    use std::os::windows::process::CommandExt;
+    let pasta = crate::store::pasta();
+    let log = pasta.join("log.txt");
+    let mut c = std::process::Command::new("explorer");
+    if log.exists() {
+        // O explorer exige o /select, colado ao caminho entre aspas: por isso raw_arg
+        c.raw_arg(format!("/select,\"{}\"", log.display()));
+    } else {
+        let _ = std::fs::create_dir_all(&pasta);
+        c.arg(&pasta);
+    }
+    let _ = c.spawn();
 }
 
 fn duracao(s: f64) -> String {

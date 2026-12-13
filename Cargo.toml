@@ -1,6 +1,6 @@
 [package]
 name = "live-rubinot"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 description = "Fica no chat das lives do time RubinOT para contar Live Coins, gastando o mínimo de PC"
 
