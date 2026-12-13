@@ -1,0 +1,47 @@
+[package]
+name = "live-rubinot"
+version = "0.1.0"
+edition = "2024"
+description = "Fica no chat das lives do time RubinOT para contar Live Coins, gastando o mínimo de PC"
+
+[features]
+default = ["gui"]
+# Sem "gui" sai só o modo terminal (VPS/Docker)
+gui = ["dep:eframe", "dep:tray-icon"]
+
+[dependencies]
+ureq = { version = "3", features = ["json"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+getrandom = "0.3"
+
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "clipboard"], optional = true }
+tray-icon = { version = "0.28", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.56"
+mslnk = "0.1"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Cryptography",
+    "Win32_System_Memory",
+    "Win32_System_Threading",
+    "Win32_System_ProcessStatus",
+    "Win32_System_SystemInformation",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
