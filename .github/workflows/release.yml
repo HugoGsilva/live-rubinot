@@ -1,0 +1,56 @@
+# Push na main: só compila (confere que o código fecha).
+# Tag vX.Y.Z: compila e publica o Release com LiveRubinot.exe + versao.txt, que o app lê para se atualizar.
+name: Build e Release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Tag igual à versão do Cargo.toml
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          v=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          if [ "v$v" != "$GITHUB_REF_NAME" ]; then
+            echo "A tag $GITHUB_REF_NAME não bate com a versão $v do Cargo.toml"
+            exit 1
+          fi
+
+      - name: Compilar
+        run: cargo build --release --locked
+
+      - name: Montar arquivos
+        shell: bash
+        run: |
+          mkdir dist
+          cp target/release/live-rubinot.exe dist/LiveRubinot.exe
+          v=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          echo "$v $(sha256sum dist/LiveRubinot.exe | cut -d' ' -f1)" > dist/versao.txt
+          cat dist/versao.txt
+
+      - name: Publicar Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/LiveRubinot.exe dist/versao.txt --title "Live RubinOT $GITHUB_REF_NAME" --generate-notes
+
+      - name: Guardar o .exe (builds sem tag)
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: LiveRubinot
+          path: dist/

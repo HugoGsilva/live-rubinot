@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub enum Fase {
@@ -76,6 +76,7 @@ impl Shared {
         if self.terminal {
             println!("{linha}");
         }
+        store::anexar_log(&format!("{} {linha}", crate::util::hoje()));
         self.mudar(|e| {
             e.log.push_back(linha);
             while e.log.len() > 200 {
@@ -140,6 +141,7 @@ impl Motor {
             token: Mutex::new(None),
             terminal,
         });
+        sh.log(format!("Live RubinOT v{} iniciado", env!("CARGO_PKG_VERSION")));
         let (tx, rx) = mpsc::channel();
         let irc_tx = irc::iniciar(sh.clone());
         let sh2 = sh.clone();
@@ -198,6 +200,7 @@ fn motor(sh: Arc<Shared>, rx: Receiver<Cmd>, irc: Sender<IrcCmd>) {
         });
         sh.log(format!("logado como {}", conta.login));
         rodando(&sh, &rx, &tw, &irc, &conta);
+        crate::util::manter_acordado(false);
         let _ = irc.send(IrcCmd::Canal(None));
         sh.mudar(|e| {
             e.live = None;
@@ -295,6 +298,9 @@ fn rodando(sh: &Shared, rx: &Receiver<Cmd>, tw: &Twitch, irc: &Sender<IrcCmd>, c
     let mut prox_token = agora + Duration::from_secs(3600);
     let mut prox_status = agora + Duration::from_secs(300);
     let mut ultimo_tick = agora;
+    let mut ultimo_relogio = SystemTime::now();
+    let mut acordado = false;
+    let mut forcou_token: Option<Instant> = None;
     let _ = irc.send(IrcCmd::Reconectar);
 
     loop {
@@ -307,7 +313,17 @@ fn rodando(sh: &Shared, rx: &Receiver<Cmd>, tw: &Twitch, irc: &Sender<IrcCmd>, c
         let agora = Instant::now();
         let dt = (agora - ultimo_tick).as_secs_f64();
         ultimo_tick = agora;
-        {
+        // O relógio de parede anda mesmo com o PC suspenso: um salto grande = o app ficou congelado
+        let relogio = SystemTime::now();
+        let pausa = relogio.duration_since(ultimo_relogio).unwrap_or_default().as_secs().max(dt as u64);
+        ultimo_relogio = relogio;
+        if pausa >= 90 {
+            sh.log(format!("o app ficou parado {} min (PC suspenso ou travado); reconectando", pausa / 60));
+            prox_canais = agora;
+            let _ = irc.send(IrcCmd::Reconectar);
+        }
+        // Não conta o tempo em que ficou parado
+        if dt < 60.0 {
             let mut e = sh.estado.lock().unwrap();
             if e.contando() {
                 e.segundos += dt;
@@ -348,6 +364,21 @@ fn rodando(sh: &Shared, rx: &Receiver<Cmd>, tw: &Twitch, irc: &Sender<IrcCmd>, c
             }
         }
 
+        // Com live para assistir, o PC não pode dormir (senão o app congela e para de contar)
+        if live.is_some() != acordado {
+            acordado = live.is_some();
+            crate::util::manter_acordado(acordado);
+            if acordado {
+                sh.log("o PC não vai dormir enquanto houver live (a tela pode apagar)");
+            }
+        }
+
+        // Chat recusou o login: o token pode ter vencido antes da checagem de hora em hora
+        if sh.ver(|e| e.chat == Chat::LoginRecusado) && forcou_token.is_none_or(|t| t.elapsed() > Duration::from_secs(300)) {
+            forcou_token = Some(agora);
+            prox_token = agora;
+        }
+
         if let Some(l) = live.as_ref().filter(|_| sh.ver(|e| e.cfg.reforco)) {
             if agora >= prox_player {
                 prox_player = agora + Duration::from_secs(20);
@@ -378,7 +409,10 @@ fn rodando(sh: &Shared, rx: &Receiver<Cmd>, tw: &Twitch, irc: &Sender<IrcCmd>, c
                         let _ = irc.send(IrcCmd::Reconectar);
                         sh.log("sessão da Twitch renovada");
                     }
-                    Some(Err(_)) => prox_token = agora + Duration::from_secs(300),
+                    Some(Err(e)) => {
+                        sh.log(format!("renovar sessão: {e}; tentando de novo em 5 min"));
+                        prox_token = agora + Duration::from_secs(300);
+                    }
                     _ => {
                         store::apagar_token();
                         *sh.token.lock().unwrap() = None;

@@ -37,6 +37,20 @@ fn gravar(nome: &str, dados: &[u8]) {
     }
 }
 
+/// Registro em disco (log.txt; acima de 1 MB vira log.old.txt), para saber o que houve depois
+pub fn anexar_log(linha: &str) {
+    use std::io::Write;
+    let dir = pasta();
+    let caminho = dir.join("log.txt");
+    if fs::metadata(&caminho).is_ok_and(|m| m.len() > 1_048_576) {
+        let _ = fs::rename(&caminho, dir.join("log.old.txt"));
+    }
+    let _ = fs::create_dir_all(&dir);
+    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&caminho) {
+        let _ = writeln!(f, "{linha}");
+    }
+}
+
 pub fn carregar_config() -> Config {
     let mut c: Config = fs::read(pasta().join("config.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     c.iniciar_com_windows = iniciar_com_windows_ativo();

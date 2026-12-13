@@ -93,6 +93,14 @@ pub fn rodar(motor: Motor, minimizado: bool, pedido: Pedido) {
         j.fechar();
         std::process::exit(0);
     });
+    // Só a cópia instalada se atualiza (rodando de outra pasta, ex.: target/, não mexe em nada)
+    if crate::instalar::rodando_instalado() {
+        let j = janela.clone();
+        crate::atualizar::iniciar(motor.sh.clone(), move || {
+            j.fechar();
+            std::process::exit(0);
+        });
+    }
 
     let abrir = MenuItem::new("Abrir Live RubinOT", true, None);
     let sair = MenuItem::new("Sair", true, None);

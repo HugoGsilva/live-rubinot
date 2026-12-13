@@ -7,6 +7,8 @@ mod store;
 mod twitch;
 mod util;
 #[cfg(all(feature = "gui", windows))]
+mod atualizar;
+#[cfg(all(feature = "gui", windows))]
 mod bandeja;
 #[cfg(all(feature = "gui", windows))]
 mod gui;
@@ -21,6 +23,7 @@ mod ipc;
 //   --janela P S      só a janela, ligada ao processo de fundo pela porta P com o segredo S
 //   --terminal        sem tela, log no terminal (VPS/Docker)
 //   --desinstalar     remove tudo (chamado por Configurações → Aplicativos)
+//   --esperar PID     versão recém-atualizada: espera a antiga (PID) fechar antes de assumir
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
 
@@ -41,6 +44,10 @@ fn main() {
         if args.iter().any(|a| a == "--desinstalar") {
             instalar::desinstalar();
             return;
+        }
+        if let Some(pid) = args.iter().position(|a| a == "--esperar").and_then(|i| args.get(i + 1)?.parse::<u32>().ok()) {
+            util::esperar_processo(pid, std::time::Duration::from_secs(30));
+            instalar::pos_atualizacao();
         }
         // Aberto fora da pasta de instalação (ex.: Downloads): instala, abre a cópia instalada e sai
         if instalar::instalar_se_preciso() {

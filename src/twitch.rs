@@ -167,13 +167,19 @@ impl Twitch {
         }
     }
 
-    /// Ok(None) = refresh recusado (precisa logar de novo)
+    /// Ok(None) = refresh recusado (precisa logar de novo); Err = falha passageira (tenta de novo depois)
     pub fn renovar(&self, refresh: &str) -> Result<Option<Token>, String> {
         let (st, v) = self.form_tv(
             "https://id.twitch.tv/oauth2/token",
             &[("client_id", TV_ID), ("grant_type", "refresh_token"), ("refresh_token", refresh)],
         )?;
-        Ok((st == 200).then(|| token_de(&v)))
+        match st {
+            200 => Ok(Some(token_de(&v))),
+            // A Twitch responde 400 "Invalid refresh token" quando a sessão acabou de verdade
+            400 | 401 => Ok(None),
+            // 429, 5xx etc.: não pode apagar o token por causa disso
+            _ => Err(format!("renovar sessão HTTP {st}")),
+        }
     }
 
     fn gql(&self, corpo: &Value, token: Option<&str>) -> Result<Value, String> {

@@ -15,7 +15,7 @@ fn pasta_programa() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var("LOCALAPPDATA").ok()?).join("Programs").join("LiveRubinot"))
 }
 
-fn exe_instalado() -> Option<PathBuf> {
+pub fn exe_instalado() -> Option<PathBuf> {
     Some(pasta_programa()?.join("LiveRubinot.exe"))
 }
 
@@ -30,20 +30,45 @@ fn mesmo_arquivo(a: &PathBuf, b: &PathBuf) -> bool {
     }
 }
 
+/// Este processo é a cópia instalada (só ela se atualiza sozinha)
+pub fn rodando_instalado() -> bool {
+    match (std::env::current_exe(), exe_instalado()) {
+        (Ok(atual), Some(destino)) => mesmo_arquivo(&atual, &destino),
+        _ => false,
+    }
+}
+
+/// Primeira coisa da versão nova depois de uma atualização: some com o .exe antigo e atualiza a
+/// versão mostrada em Configurações → Aplicativos
+pub fn pos_atualizacao() {
+    let Some(destino) = exe_instalado() else { return };
+    let _ = std::fs::remove_file(destino.with_extension("exe.old"));
+    registrar(&destino);
+}
+
 /// true = este processo já fez o trabalho (instalou e abriu a cópia instalada) e deve sair
 pub fn instalar_se_preciso() -> bool {
     let (Ok(atual), Some(destino)) = (std::env::current_exe(), exe_instalado()) else { return false };
     if mesmo_arquivo(&atual, &destino) {
         return false;
     }
-    // Já tem uma cópia rodando: só mostra a janela dela
-    if crate::util::instancia::sinalizar_se_rodando() {
-        return true;
-    }
     let Some(dir) = destino.parent() else { return false };
-    if std::fs::create_dir_all(dir).is_err() || std::fs::copy(&atual, &destino).is_err() {
-        // Sem conseguir instalar, roda daqui mesmo
+    if std::fs::create_dir_all(dir).is_err() {
         return false;
+    }
+    // Se uma cópia estiver rodando, pede para ela fechar e espera soltar o .exe (é a atualização manual)
+    crate::util::instancia::pedir_para_sair();
+    let mut copiou = false;
+    for _ in 0..20 {
+        if std::fs::copy(&atual, &destino).is_ok() {
+            copiou = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    if !copiou {
+        // Não deu para substituir: mostra a cópia que estiver aberta ou roda daqui mesmo
+        return crate::util::instancia::sinalizar_se_rodando();
     }
     let _ = crate::store::iniciar_com_windows_em(&destino, true);
     registrar(&destino);

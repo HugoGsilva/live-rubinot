@@ -40,6 +40,77 @@ pub fn agora_hms() -> String {
     format!("{:02}:{:02}:{:02} UTC", s / 3600, s % 3600 / 60, s % 60)
 }
 
+/// Data de hoje (AAAA-MM-DD), para o log em disco
+#[cfg(windows)]
+pub fn hoje() -> String {
+    use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+    // SAFETY: GetLocalTime só preenche a struct
+    let t = unsafe {
+        let mut t = std::mem::zeroed();
+        GetLocalTime(&mut t);
+        t
+    };
+    format!("{:04}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay)
+}
+
+#[cfg(not(windows))]
+pub fn hoje() -> String {
+    let secs = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
+    let (y, m, d) = civil(secs.div_euclid(86_400));
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// Pede ao Windows para não suspender o PC (a tela pode apagar normalmente). Vale para a thread
+/// que chamou, então é sempre chamado da thread do motor.
+#[cfg(windows)]
+pub fn manter_acordado(ligar: bool) {
+    use windows_sys::Win32::System::Power::{ES_CONTINUOUS, ES_SYSTEM_REQUIRED, SetThreadExecutionState};
+    let flags = if ligar { ES_CONTINUOUS | ES_SYSTEM_REQUIRED } else { ES_CONTINUOUS };
+    // SAFETY: só muda o pedido de energia desta thread
+    unsafe { SetThreadExecutionState(flags) };
+}
+
+#[cfg(not(windows))]
+pub fn manter_acordado(_: bool) {}
+
+/// SHA-256 em hexadecimal pela CNG do Windows (sem dependência a mais)
+#[cfg(all(feature = "gui", windows))]
+pub fn sha256_hex(dados: &[u8]) -> Option<String> {
+    use windows_sys::Win32::Security::Cryptography::{
+        BCRYPT_SHA256_ALGORITHM, BCryptCloseAlgorithmProvider, BCryptHash, BCryptOpenAlgorithmProvider,
+    };
+    let mut saida = [0u8; 32];
+    // SAFETY: ponteiros válidos durante as chamadas; o provedor é fechado antes de sair
+    unsafe {
+        let mut alg = std::ptr::null_mut();
+        if BCryptOpenAlgorithmProvider(&mut alg, BCRYPT_SHA256_ALGORITHM, std::ptr::null(), 0) != 0 {
+            return None;
+        }
+        let st = BCryptHash(alg, std::ptr::null(), 0, dados.as_ptr(), dados.len() as u32, saida.as_mut_ptr(), saida.len() as u32);
+        BCryptCloseAlgorithmProvider(alg, 0);
+        if st != 0 {
+            return None;
+        }
+    }
+    Some(saida.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Espera o processo `pid` terminar (no máximo `max`); usado depois de uma atualização
+#[cfg(all(feature = "gui", windows))]
+pub fn esperar_processo(pid: u32, max: std::time::Duration) {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+    // SAFETY: handle conferido e fechado logo depois
+    unsafe {
+        let h = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+        if h.is_null() {
+            return;
+        }
+        WaitForSingleObject(h, max.as_millis().min(u32::MAX as u128) as u32);
+        CloseHandle(h);
+    }
+}
+
 /// Memória do processo (working set), como o Gerenciador de Tarefas mostra
 #[cfg(windows)]
 pub fn ram_mb() -> Option<u64> {
