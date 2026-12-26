@@ -3,6 +3,8 @@
 use crate::twitch::Token;
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::io::{self, Write};
+use std::path::Path;
 use std::path::PathBuf;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -39,7 +41,6 @@ fn gravar(nome: &str, dados: &[u8]) {
 
 /// Registro em disco (log.txt; acima de 1 MB vira log.old.txt), para saber o que houve depois
 pub fn anexar_log(linha: &str) {
-    use std::io::Write;
     let dir = pasta();
     let caminho = dir.join("log.txt");
     if fs::metadata(&caminho).is_ok_and(|m| m.len() > 1_048_576) {
@@ -66,21 +67,80 @@ pub fn salvar_config(c: &Config) {
     }
 }
 
-pub fn carregar_token() -> Option<Token> {
-    let b = fs::read(pasta().join("token.dat")).ok()?;
-    serde_json::from_slice(&desproteger(&b)?).ok()
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Perfil {
+    Um,
+    Dois,
 }
 
-pub fn salvar_token(t: &Token) {
-    if let Ok(b) = serde_json::to_vec(t)
-        && let Some(p) = proteger(&b)
-    {
-        gravar("token.dat", &p);
+impl Perfil {
+    pub const TODOS: [Perfil; 2] = [Perfil::Um, Perfil::Dois];
+
+    pub fn indice(self) -> usize {
+        self as usize
+    }
+
+    pub fn numero(self) -> usize {
+        self.indice() + 1
+    }
+
+    fn arquivo(self) -> &'static str {
+        match self {
+            Self::Um => "token.dat", // Compatibilidade com instalações anteriores
+            Self::Dois => "token-2.dat",
+        }
     }
 }
 
-pub fn apagar_token() {
-    let _ = fs::remove_file(pasta().join("token.dat"));
+pub struct Credencial {
+    caminho: PathBuf,
+}
+
+impl Credencial {
+    pub fn nova(dir: &Path, perfil: Perfil) -> Self {
+        Self { caminho: dir.join(perfil.arquivo()) }
+    }
+
+    pub fn carregar(&self) -> io::Result<Option<Token>> {
+        let b = match fs::read(&self.caminho) {
+            Ok(b) => b,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let dados = desproteger(&b).ok_or_else(|| io::Error::other("não foi possível abrir a credencial"))?;
+        Ok(Some(serde_json::from_slice(&dados)?))
+    }
+
+    pub fn salvar(&self, token: &Token) -> io::Result<()> {
+        let dados = proteger(&serde_json::to_vec(token)?).ok_or_else(|| io::Error::other("falha ao proteger credencial"))?;
+        fs::create_dir_all(self.caminho.parent().unwrap())?;
+        let tmp = self.caminho.with_extension(format!("{}.tmp", crate::twitch::hex(8)));
+        let mut opcoes = fs::OpenOptions::new();
+        opcoes.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opcoes.mode(0o600);
+        }
+        let mut arquivo = opcoes.open(&tmp)?;
+        let resultado = (|| {
+            arquivo.write_all(&dados)?;
+            arquivo.sync_all()?;
+            drop(arquivo);
+            fs::rename(&tmp, &self.caminho)
+        })();
+        if resultado.is_err() {
+            let _ = fs::remove_file(tmp);
+        }
+        resultado
+    }
+
+    pub fn apagar(&self) -> io::Result<()> {
+        match fs::remove_file(&self.caminho) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            resultado => resultado,
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -103,9 +163,7 @@ fn desproteger(d: &[u8]) -> Option<Vec<u8>> {
 #[cfg(windows)]
 mod dpapi {
     use windows_sys::Win32::Foundation::{HLOCAL, LocalFree};
-    use windows_sys::Win32::Security::Cryptography::{
-        CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
-    };
+    use windows_sys::Win32::Security::Cryptography::{CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData};
 
     pub fn chamar(d: &[u8], proteger: bool) -> Option<Vec<u8>> {
         let entrada = CRYPT_INTEGER_BLOB { cbData: d.len() as u32, pbData: d.as_ptr() as *mut u8 };
@@ -113,9 +171,25 @@ mod dpapi {
         // SAFETY: ponteiros válidos durante a chamada; a saída é liberada com LocalFree
         unsafe {
             let ok = if proteger {
-                CryptProtectData(&entrada, std::ptr::null(), std::ptr::null(), std::ptr::null(), std::ptr::null(), CRYPTPROTECT_UI_FORBIDDEN, &mut saida)
+                CryptProtectData(
+                    &entrada,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    CRYPTPROTECT_UI_FORBIDDEN,
+                    &mut saida,
+                )
             } else {
-                CryptUnprotectData(&entrada, std::ptr::null_mut(), std::ptr::null(), std::ptr::null(), std::ptr::null(), CRYPTPROTECT_UI_FORBIDDEN, &mut saida)
+                CryptUnprotectData(
+                    &entrada,
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    CRYPTPROTECT_UI_FORBIDDEN,
+                    &mut saida,
+                )
             };
             if ok == 0 || saida.pbData.is_null() {
                 return None;

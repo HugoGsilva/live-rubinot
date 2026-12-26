@@ -1,7 +1,8 @@
 //! A janela (egui, sem navegador embutido). Roda num processo próprio, aberto pelo processo de
 //! fundo: fechar a janela encerra este processo e libera toda a memória do driver de vídeo.
 use crate::ipc::{self, Cliente};
-use crate::motor::{Chat, Cmd, Estado, Fase};
+use crate::motor::{Chat, Cmd, Estado, EstadoConta, Fase};
+use crate::store::Perfil;
 use eframe::egui::{self, Color32, CornerRadius, RichText, Stroke, Vec2};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -21,7 +22,7 @@ pub fn rodar(porta: u16, segredo: String) -> eframe::Result {
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Live RubinOT")
-            .with_inner_size([390.0, 600.0])
+            .with_inner_size([416.0, 680.0])
             .with_min_inner_size([340.0, 480.0])
             .with_icon(egui::IconData { rgba: crate::bandeja::icone(64, RUBI, false), width: 64, height: 64 }),
         renderer: eframe::Renderer::Glow,
@@ -70,13 +71,58 @@ impl eframe::App for App {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 cabecalho(ui);
                 ui.add_space(12.0);
-                match &e.fase {
-                    Fase::Iniciando => carregando(ui, "Conectando à Twitch…"),
-                    Fase::SemConexao(msg) => sem_conexao(ui, msg),
-                    Fase::Deslogado => self.deslogado(ui),
-                    Fase::AguardandoCodigo { codigo, uri } => self.codigo(ui, codigo, uri),
-                    Fase::Rodando => self.rodando(ui, &e),
+                let ocupado = e.contas.iter().any(|c| c.autorizando() || c.fase == Fase::Iniciando);
+                for p in Perfil::TODOS {
+                    let c = &e.contas[p.indice()];
+                    ui.push_id(p, |ui| {
+                        cartao(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(format!("CONTA {}", p.numero())).size(11.5).strong().color(SUAVE));
+                                if let Some(conta) = &c.conta {
+                                    ui.label(RichText::new(format!("@{}", conta.login)).strong());
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        if ui.small_button("Sair").on_hover_text("Sair apenas desta conta").clicked() {
+                                            self.cliente.enviar(Cmd::Sair(p));
+                                        }
+                                    });
+                                }
+                            });
+                            if let Some(msg) = &c.aviso {
+                                ui.label(RichText::new(msg).color(AMARELO).size(12.5));
+                            }
+                            match &c.fase {
+                                Fase::Iniciando => {
+                                    ui.label("Verificando login…");
+                                }
+                                Fase::Deslogado => {
+                                    let texto = if p == Perfil::Um { "Entrar com a Twitch" } else { "Adicionar segunda conta" };
+                                    if p == Perfil::Um {
+                                        ui.label(RichText::new("Use a Twitch vinculada à sua conta do RubinOT.").color(SUAVE));
+                                    }
+                                    ui.add_enabled_ui(!ocupado, |ui| {
+                                        if botao_grande(ui, texto, ROXO) {
+                                            self.cliente.enviar(Cmd::Entrar(p));
+                                        }
+                                    });
+                                }
+                                Fase::Autorizando => {
+                                    ui.spinner();
+                                    ui.label("Solicitando código…");
+                                }
+                                Fase::Cancelando => {
+                                    ui.label("Cancelando login…");
+                                }
+                                Fase::AguardandoCodigo { codigo, uri } => self.codigo(ui, p, codigo, uri),
+                                Fase::Rodando => status_conta(ui, c, p, &self.cliente),
+                                Fase::SemConexao(msg) => {
+                                    ui.label(RichText::new("Sem conexão. Nova tentativa em 30 s.").color(VERMELHO));
+                                    ui.label(RichText::new(msg).size(11.0).color(SUAVE));
+                                }
+                            }
+                        });
+                    });
                 }
+                self.opcoes(ui, &e);
                 ui.add_space(10.0);
                 rodape(ui, &e);
             });
@@ -140,15 +186,10 @@ fn estilo(ctx: &egui::Context) {
 }
 
 fn cartao(ui: &mut egui::Ui, conteudo: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::new()
-        .fill(CARTAO)
-        .stroke(Stroke::new(1.0, BORDA))
-        .corner_radius(12)
-        .inner_margin(16)
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            conteudo(ui);
-        });
+    egui::Frame::new().fill(CARTAO).stroke(Stroke::new(1.0, BORDA)).corner_radius(12).inner_margin(16).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        conteudo(ui);
+    });
     ui.add_space(10.0);
 }
 
@@ -198,7 +239,7 @@ fn cabecalho(ui: &mut egui::Ui) {
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.label(RichText::new("Live RubinOT").size(20.0).strong());
-            ui.label(RichText::new("Conta Live Coins ficando no chat das lives").size(12.0).color(SUAVE));
+            ui.label(RichText::new("Até duas contas Twitch em segundo plano").size(12.0).color(SUAVE));
         });
     });
 }
@@ -212,145 +253,126 @@ fn carregando(ui: &mut egui::Ui, texto: &str) {
     });
 }
 
-fn sem_conexao(ui: &mut egui::Ui, msg: &str) {
-    cartao(ui, |ui| {
-        ui.horizontal(|ui| {
-            bolinha(ui, VERMELHO, false);
-            ui.label(RichText::new("Sem conexão com a Twitch").size(17.0).strong());
-        });
-        ui.label(RichText::new("Tentando de novo a cada 30 segundos.").color(SUAVE));
-        ui.label(RichText::new(msg).size(11.0).color(SUAVE));
-    });
-}
-
 impl App {
-    fn deslogado(&mut self, ui: &mut egui::Ui) {
-        cartao(ui, |ui| {
-            ui.label(RichText::new("Entre com a sua Twitch").size(18.0).strong());
-            ui.add_space(2.0);
-            ui.label(
-                RichText::new("Use a conta da Twitch que está vinculada à sua conta do RubinOT. Você só faz isso uma vez.")
-                    .color(SUAVE),
-            );
-            ui.add_space(10.0);
-            if botao_grande(ui, "Entrar com a Twitch", ROXO) {
-                self.cliente.enviar(Cmd::Entrar);
-            }
-            ui.add_space(4.0);
-            ui.label(
-                RichText::new("O login acontece no site da Twitch. O app nunca vê a sua senha.").size(11.5).color(SUAVE),
-            );
-        });
-    }
-
-    fn codigo(&mut self, ui: &mut egui::Ui, codigo: &str, uri: &str) {
+    fn codigo(&mut self, ui: &mut egui::Ui, perfil: Perfil, codigo: &str, uri: &str) {
         if self.codigo_aberto.as_deref() != Some(codigo) {
             self.codigo_aberto = Some(codigo.to_string());
-            crate::util::abrir_url(uri);
+            self.copiado_em = None;
+            if perfil == Perfil::Um {
+                crate::util::abrir_url(uri);
+            }
         }
-        cartao(ui, |ui| {
-            ui.label(RichText::new("Confirme na Twitch").size(18.0).strong());
-            ui.label(RichText::new("Abrimos a página da Twitch no navegador. Confira se o código é este e clique em Ativar:").color(SUAVE));
-            ui.add_space(8.0);
-            egui::Frame::new().fill(Color32::from_rgb(9, 11, 15)).corner_radius(10).inner_margin(14).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.vertical_centered(|ui| {
-                    let espacado: String = codigo.chars().map(|c| c.to_string()).collect::<Vec<_>>().join(" ");
-                    let r = ui
-                        .add(egui::Label::new(RichText::new(espacado).monospace().size(28.0).strong().color(Color32::WHITE)).sense(egui::Sense::click()))
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text("Clique para copiar");
-                    if r.clicked() {
-                        ui.ctx().copy_text(codigo.to_string());
-                        self.copiado_em = Some(Instant::now());
-                    }
-                });
-            });
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                if ui.button("Abrir a página de novo").clicked() {
-                    crate::util::abrir_url(uri);
-                }
-                let copiado = self.copiado_em.is_some_and(|t| t.elapsed() < Duration::from_secs(2));
-                if ui.button(if copiado { "Copiado ✔" } else { "Copiar código" }).clicked() {
-                    ui.ctx().copy_text(codigo.to_string());
-                    self.copiado_em = Some(Instant::now());
-                }
-            });
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(RichText::new("Aguardando você autorizar…").color(SUAVE));
-            });
-            ui.add_space(4.0);
+        let ajuda = if perfil == Perfil::Dois {
+            "Confira se está na outra conta Twitch. Você pode copiar o link e abri-lo em outro perfil do navegador."
+        } else {
+            "Confirme o usuário e o código no site da Twitch antes de ativar."
+        };
+        ui.label(RichText::new(ajuda).color(SUAVE));
+        ui.vertical_centered(|ui| {
+            if ui
+                .add(egui::Label::new(RichText::new(codigo).monospace().size(27.0).strong()).sense(egui::Sense::click()))
+                .on_hover_text("Copiar código")
+                .clicked()
+            {
+                ui.ctx().copy_text(codigo.to_owned());
+                self.copiado_em = Some(Instant::now());
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Abrir Twitch").clicked() {
+                crate::util::abrir_url(uri);
+            }
+            if ui.button("Copiar link").clicked() {
+                ui.ctx().copy_text(uri.to_owned());
+                self.copiado_em = Some(Instant::now());
+            }
             if ui.small_button("Cancelar").clicked() {
-                self.cliente.enviar(Cmd::Sair);
+                self.cliente.enviar(Cmd::Cancelar(perfil));
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.spinner();
+            if self.copiado_em.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
+                ui.label(RichText::new("Copiado ✔").color(VERDE));
+            } else {
+                ui.label(RichText::new("Aguardando autorização…").color(SUAVE));
             }
         });
     }
 
-    fn rodando(&mut self, ui: &mut egui::Ui, e: &Estado) {
-        let (cor, titulo, sub) = match (&e.live, &e.chat) {
-            (_, Chat::LoginRecusado) => (VERMELHO, "A Twitch recusou o chat".to_string(), "Clique em Sair da conta e entre de novo.".to_string()),
-            (Some(l), Chat::Dentro(_)) => (VERDE, "Contando Live Coins".into(), format!("No chat de #{} · {} espectadores", l.login, milhar(l.viewers))),
-            (Some(l), Chat::Reconectando) => (AMARELO, "Reconectando ao chat…".into(), format!("#{}", l.login)),
-            (Some(l), _) => (AMARELO, "Entrando no chat…".into(), format!("#{}", l.login)),
-            (None, _) => (AMARELO, "Nenhuma live com !rubinot agora".into(), "Procurando de novo a cada minuto.".into()),
-        };
+    fn opcoes(&self, ui: &mut egui::Ui, e: &Estado) {
+        if e.contas.iter().any(|c| c.fase == Fase::Rodando) {
+            ui.label(
+                RichText::new("Estimativa por conta a cada 5 min de chat. Confira o saldo na Live Store com o personagem online.")
+                    .size(12.0)
+                    .color(AMARELO),
+            );
+            ui.add_space(4.0);
+        }
         cartao(ui, |ui| {
-            ui.horizontal(|ui| {
-                bolinha(ui, cor, cor == VERDE);
-                ui.label(RichText::new(titulo).size(18.0).strong());
-            });
-            ui.label(RichText::new(sub).color(SUAVE));
-            if let Some(l) = &e.live {
-                ui.add_space(2.0);
-                ui.add(egui::Label::new(RichText::new(&l.titulo).size(11.5).italics().color(SUAVE)).truncate());
+            if e.contas[0].fase == Fase::Rodando {
+                let mut reforco = e.cfg.reforco;
+                linha_opcao(
+                    ui,
+                    &mut reforco,
+                    "Modo reforço · Conta 1",
+                    "Simula o player sem baixar vídeo. A conta 2 usa apenas o chat.",
+                    |b| self.cliente.enviar(Cmd::Reforco(b)),
+                );
+                if e.cfg.reforco {
+                    let c = &e.contas[0];
+                    ui.label(
+                        RichText::new(format!("player: {} ok · minuto assistido: {} ok", c.player_ok, c.minuto_ok)).size(11.0).color(SUAVE),
+                    );
+                }
+                ui.separator();
             }
-        });
-
-        cartao(ui, |ui| {
-            ui.columns(2, |c| {
-                c[0].label(RichText::new("Tempo contando").size(12.0).color(SUAVE));
-                c[0].label(RichText::new(duracao(e.segundos)).size(22.0).strong());
-                c[1].label(RichText::new("Coins estimadas").size(12.0).color(SUAVE));
-                c[1].label(RichText::new(format!("~{}", (e.segundos / 300.0) as u64 * 10)).size(22.0).strong());
-            });
-            ui.label(RichText::new("10 coins a cada 5 min no chat. O saldo real aparece no site do RubinOT.").size(11.5).color(SUAVE));
-        });
-
-        cartao(ui, |ui| {
-            let mut reforco = e.cfg.reforco;
-            linha_opcao(ui, &mut reforco, "Modo reforço", "Também finge o player (sem baixar vídeo). Ligue só se as coins pararem de subir.", |b| {
-                self.cliente.enviar(Cmd::Reforco(b))
-            });
-            if e.cfg.reforco {
-                ui.label(RichText::new(format!("player: {} ok · minuto assistido: {} ok", e.player_ok, e.minuto_ok)).size(11.0).color(SUAVE));
-            }
-            ui.separator();
             let mut iniciar = e.cfg.iniciar_com_windows;
-            linha_opcao(ui, &mut iniciar, "Iniciar com o Windows", "Abre sozinho, escondido perto do relógio.", |b| {
+            linha_opcao(ui, &mut iniciar, "Iniciar com o Windows", "Restaura as contas salvas em segundo plano.", |b| {
                 self.cliente.enviar(Cmd::IniciarComWindows(b))
             });
         });
+    }
+}
 
-        egui::Frame::new().fill(Color32::from_rgb(40, 34, 14)).corner_radius(10).inner_margin(12).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(RichText::new("⚠ O personagem precisa estar online no jogo para as coins contarem.").color(AMARELO).size(12.5));
-        });
-        ui.add_space(10.0);
-
-        ui.horizontal(|ui| {
-            if let Some(c) = &e.conta {
-                ui.label(RichText::new(format!("Twitch: {}", c.login)).color(SUAVE));
+fn status_conta(ui: &mut egui::Ui, c: &EstadoConta, perfil: Perfil, cliente: &Cliente) {
+    let (cor, titulo) = match (&c.live, &c.chat) {
+        (_, Chat::LoginRecusado) => (VERMELHO, "Login recusado. Entre novamente."),
+        (_, _) if c.contando() => (VERDE, "Chat conectado"),
+        (Some(_), Chat::Reconectando) => (AMARELO, "Reconectando ao chat…"),
+        (Some(_), _) => (AMARELO, "Entrando no chat…"),
+        (None, _) => (AMARELO, "Buscando live com !rubinot…"),
+    };
+    ui.horizontal(|ui| {
+        bolinha(ui, cor, cor == VERDE);
+        ui.label(RichText::new(titulo).strong());
+    });
+    if let Some(l) = &c.live {
+        ui.horizontal_wrapped(|ui| {
+            if c.canais.len() > 1 {
+                egui::ComboBox::from_id_salt("canal")
+                    .selected_text(format!("#{}", l.login))
+                    .show_ui(ui, |ui| {
+                        for nome in &c.canais {
+                            if ui.selectable_label(*nome == l.login, format!("#{nome}")).clicked() {
+                                cliente.enviar(Cmd::Trocar(perfil, nome.clone()));
+                            }
+                        }
+                    })
+                    .response
+                    .on_hover_text("Trocar live nesta conta");
+            } else {
+                ui.label(format!("#{}", l.login));
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.small_button("Sair da conta").clicked() {
-                    self.cliente.enviar(Cmd::Sair);
-                }
-            });
+            ui.label(RichText::new(format!("{} espectadores", milhar(l.viewers))).size(12.0).color(SUAVE)).on_hover_text(&l.titulo);
         });
     }
+    ui.columns(2, |col| {
+        col[0].label(RichText::new("Tempo no chat").size(12.0).color(SUAVE));
+        col[0].label(RichText::new(duracao(c.segundos)).size(20.0).strong());
+        col[1].label(RichText::new("Coins estimadas").size(12.0).color(SUAVE));
+        col[1].label(RichText::new(format!("~{}", (c.segundos / 300.0) as u64 * 10)).size(20.0).strong());
+    });
 }
 
 fn linha_opcao(ui: &mut egui::Ui, valor: &mut bool, titulo: &str, ajuda: &str, mudar: impl FnOnce(bool)) {

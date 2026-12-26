@@ -1,4 +1,4 @@
-# Push na main: só compila (confere que o código fecha).
+# Push na main: testa as duas configurações e compila.
 # Tag vX.Y.Z: compila e publica o Release com LiveRubinot.exe + versao.txt, que o app lê para se atualizar.
 name: Build e Release
 
@@ -28,6 +28,12 @@ jobs:
             echo "A tag $GITHUB_REF_NAME não bate com a versão $v do Cargo.toml"
             exit 1
           fi
+
+      - name: Testar interface e motor
+        run: cargo test --locked
+
+      - name: Testar modo terminal
+        run: cargo test --locked --no-default-features
 
       - name: Compilar
         run: cargo build --release --locked

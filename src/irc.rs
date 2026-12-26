@@ -1,6 +1,5 @@
-//! Conexão com o chat da Twitch (IRC sobre TLS), só leitura: entra no canal e fica. É isso que faz o
-//! RubinOT contar as Live Coins (testado: 10 coins em ~10 min só com o chat).
-use crate::motor::{Chat, Shared};
+//! Uma conexão de chat da Twitch (IRC sobre TLS, somente leitura) por conta autenticada.
+use crate::motor::{Chat, ChatConta};
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 use std::io::{ErrorKind, Read, Write};
@@ -52,13 +51,13 @@ fn tls() -> Arc<ClientConfig> {
     .clone()
 }
 
-pub fn iniciar(sh: Arc<Shared>) -> Sender<IrcCmd> {
+pub fn iniciar(sh: Arc<ChatConta>) -> Sender<IrcCmd> {
     let (tx, rx) = mpsc::channel();
     std::thread::Builder::new().name("chat".into()).spawn(move || laco(sh, rx)).expect("thread do chat");
     tx
 }
 
-fn laco(sh: Arc<Shared>, rx: Receiver<IrcCmd>) {
+fn laco(sh: Arc<ChatConta>, rx: Receiver<IrcCmd>) {
     let mut canal: Option<String> = None;
     let mut espera = Duration::from_secs(10);
     loop {
@@ -72,7 +71,8 @@ fn laco(sh: Arc<Shared>, rx: Receiver<IrcCmd>) {
             continue;
         }
         match sessao(&sh, &rx, &mut canal, &mut espera) {
-            Ok(Fim::SemCanal) | Ok(Fim::Reconectar) => {}
+            Ok(Fim::SemCanal) => {}
+            Ok(Fim::Reconectar) => sh.set_chat(Chat::Reconectando),
             Ok(Fim::AppFechou) => return,
             Err(f) => {
                 if f.login_recusado {
@@ -106,7 +106,14 @@ fn enviar(s: &mut Tls, linha: &str) -> Result<(), Falha> {
     s.flush().map_err(falha)
 }
 
-fn sessao(sh: &Shared, rx: &Receiver<IrcCmd>, canal: &mut Option<String>, espera: &mut Duration) -> Result<Fim, Falha> {
+// O texto de uma mensagem de chat também pode conter "JOIN", "001" ou "RECONNECT".
+fn comando(linha: &str) -> (&str, &str, &str) {
+    let (prefixo, resto) = if linha.starts_with(':') { linha.split_once(' ').unwrap_or((linha, "")) } else { ("", linha) };
+    let (cmd, args) = resto.split_once(' ').unwrap_or((resto, ""));
+    (prefixo, cmd, args)
+}
+
+fn sessao(sh: &ChatConta, rx: &Receiver<IrcCmd>, canal: &mut Option<String>, espera: &mut Duration) -> Result<Fim, Falha> {
     let (token, login) = sh.credenciais().ok_or_else(|| falha("sem login"))?;
     sh.set_chat(Chat::Conectando);
 
@@ -142,23 +149,32 @@ fn sessao(sh: &Shared, rx: &Receiver<IrcCmd>, canal: &mut Option<String>, espera
                 while let Some(p) = buf.windows(2).position(|w| w == b"\r\n") {
                     let linha = String::from_utf8_lossy(&buf[..p]).into_owned();
                     buf.drain(..p + 2);
-                    if let Some(resto) = linha.strip_prefix("PING") {
-                        enviar(&mut s, &format!("PONG{resto}"))?;
-                    } else if linha.contains(" 001 ") {
+                    let (prefixo, cmd, args) = comando(&linha);
+                    if cmd == "PING" {
+                        enviar(&mut s, &format!("PONG {args}"))?;
+                    } else if cmd == "001" {
                         pronto = true;
                         *espera = Duration::from_secs(10);
                         sh.set_chat(Chat::Conectado);
                         if let Some(c) = canal.as_deref() {
                             enviar(&mut s, &format!("JOIN #{c}"))?;
                         }
-                    } else if linha.starts_with(&eu) && linha.contains(" JOIN #") {
-                        let c = linha.rsplit(" JOIN #").next().unwrap_or_default().trim().to_string();
+                    } else if prefixo.starts_with(&eu) && cmd == "JOIN" {
+                        let c = args.trim_start_matches('#').trim().to_string();
+                        if canal.as_ref() != Some(&c) {
+                            enviar(&mut s, &format!("PART #{c}"))?;
+                            continue;
+                        }
                         sh.log(format!("chat: dentro de #{c}"));
                         sh.set_chat(Chat::Dentro(c.clone()));
                         no_canal = Some(c);
-                    } else if linha.contains(" RECONNECT") {
+                    } else if prefixo.starts_with(&eu) && cmd == "PART" {
+                        if args.strip_prefix('#') == no_canal.as_deref() {
+                            return Err(falha("saída do canal"));
+                        }
+                    } else if cmd == "RECONNECT" {
                         return Ok(Fim::Reconectar);
-                    } else if linha.contains(" NOTICE ") {
+                    } else if cmd == "NOTICE" {
                         let msg = linha.rsplit(" :").next().unwrap_or(&linha).to_string();
                         if msg.contains("authentication failed") || msg.contains("Improperly formatted") {
                             return Err(Falha { msg: format!("login recusado ({msg})"), login_recusado: true });
@@ -178,16 +194,17 @@ fn sessao(sh: &Shared, rx: &Receiver<IrcCmd>, canal: &mut Option<String>, espera
                         *canal = None;
                         return Ok(Fim::SemCanal);
                     }
-                    if pronto && novo != no_canal {
-                        if let Some(velho) = no_canal.take() {
+                    let velho = std::mem::replace(canal, novo);
+                    if pronto && *canal != velho {
+                        no_canal = None;
+                        if let Some(velho) = velho {
                             enviar(&mut s, &format!("PART #{velho}"))?;
                         }
-                        if let Some(c) = novo.as_deref() {
+                        if let Some(c) = canal.as_deref() {
                             enviar(&mut s, &format!("JOIN #{c}"))?;
                         }
                         sh.set_chat(Chat::Conectado);
                     }
-                    *canal = novo;
                 }
                 Ok(IrcCmd::Reconectar) => return Ok(Fim::Reconectar),
                 Err(TryRecvError::Empty) => break,
@@ -202,5 +219,18 @@ fn sessao(sh: &Shared, rx: &Receiver<IrcCmd>, canal: &mut Option<String>, espera
             enviar(&mut s, "PING :tmi.twitch.tv")?;
             ultimo_ping = Instant::now();
         }
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::comando;
+
+    #[test]
+    fn interpreta_eventos_sem_confundir_texto_do_chat() {
+        assert_eq!(comando(":ana!a@tmi JOIN #abc"), (":ana!a@tmi", "JOIN", "#abc"));
+        assert_eq!(comando(":bob!b@tmi PART #def"), (":bob!b@tmi", "PART", "#def"));
+        assert_eq!(comando("PING :tmi.twitch.tv"), ("", "PING", ":tmi.twitch.tv"));
+        assert_eq!(comando(":u!u PRIVMSG #abc :JOIN #x 001 RECONNECT").1, "PRIVMSG");
     }
 }

@@ -43,14 +43,29 @@ pub fn icone(n: u32, cor: [u8; 3], ativo: bool) -> Vec<u8> {
 }
 
 fn dica(e: &Estado) -> String {
-    match (&e.fase, &e.live) {
-        (Fase::Rodando, Some(l)) if e.contando() => format!("Live RubinOT: contando em #{}", l.login),
-        (Fase::Rodando, Some(l)) => format!("Live RubinOT: entrando em #{}", l.login),
-        (Fase::Rodando, None) => "Live RubinOT: procurando live".into(),
-        (Fase::Deslogado | Fase::AguardandoCodigo { .. }, _) => "Live RubinOT: entre com a Twitch".into(),
-        (Fase::SemConexao(_), _) => "Live RubinOT: sem conexão".into(),
-        _ => "Live RubinOT".into(),
+    let ativas = e.contas.iter().filter(|c| c.fase != Fase::Deslogado).count();
+    if ativas == 0 {
+        return "Live RubinOT: entre com a Twitch".into();
     }
+    let conectadas = e.contas.iter().filter(|c| c.contando()).count();
+    let detalhes = e
+        .contas
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.fase != Fase::Deslogado)
+        .map(|(i, c)| {
+            let situacao = match &c.fase {
+                Fase::Rodando if c.contando() => format!("#{}", c.live.as_ref().unwrap().login),
+                Fase::Rodando if c.live.is_none() => "procurando live".into(),
+                Fase::Rodando => "sem chat".into(),
+                Fase::SemConexao(_) => "sem conexão".into(),
+                _ => "login".into(),
+            };
+            format!("{}: {}", i + 1, situacao)
+        })
+        .collect::<Vec<_>>()
+        .join(" · ");
+    format!("Live RubinOT: {conectadas} de {ativas} no chat · {detalhes}")
 }
 
 struct Janela {
@@ -119,8 +134,7 @@ pub fn rodar(motor: Motor, minimizado: bool, pedido: Pedido) {
     TrayIconEvent::set_event_handler(Some(move |e| {
         if matches!(
             e,
-            TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. }
-                | TrayIconEvent::DoubleClick { .. }
+            TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } | TrayIconEvent::DoubleClick { .. }
         ) {
             j.abrir();
         }
@@ -147,7 +161,7 @@ pub fn rodar(motor: Motor, minimizado: bool, pedido: Pedido) {
                 && let Some(t) = &tray
             {
                 let e = motor.sh.foto();
-                let agora = (e.contando(), dica(&e));
+                let agora = (e.contas.iter().any(|c| c.contando()), dica(&e));
                 if agora != ultimo {
                     let _ = t.set_tooltip(Some(&agora.1));
                     let cor = if agora.0 { RUBI } else { CINZA };
