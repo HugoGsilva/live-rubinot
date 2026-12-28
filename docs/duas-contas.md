@@ -6,6 +6,7 @@
 2. Clique em **Adicionar segunda conta**. Use **Copiar link** e cole em outro perfil do navegador ou em uma janela privada. Confira o usuário Twitch antes de autorizar. Se repetir a primeira conta, a ferramenta recusa o segundo login e permite tentar de novo.
 3. Confira o nome e o indicador **Chat conectado** em cada cartão. Quando houver várias lives elegíveis, clique no nome do canal para selecionar outra live. É possível escolher o mesmo canal nos dois cartões.
 4. Feche a janela para deixar as contas em segundo plano. Clique no ícone perto do relógio para reabrir. **Sair** no cartão desconecta apenas aquela conta e apaga o login dela. **Sair** no menu do ícone encerra o aplicativo e mantém os logins salvos.
+5. O app procura versão nova ao abrir e a cada 6 horas. Para atualizar na hora, clique em **Procurar atualização**. Se houver versão nova, ele baixa, reinicia sozinho e reabre a janela.
 
 A lista reúne as lives com `!rubinot` no título do time RubinOT da Twitch e das 100 maiores da categoria Tibia, porque muitos streamers não estão no time. A seleção automática vai para `paulynhatv`, canal com pontos em dobro no jogo, sempre que ela estiver ao vivo com `!rubinot` no título. Sem ela, prioriza a maior audiência do time e usa as demais se ninguém do time estiver ao vivo. Uma live escolhida no cartão é mantida enquanto for elegível. Se terminar, o aplicativo procura outra. A escolha pelo cartão vale durante a sessão. Os logins sobrevivem ao reinício e os cronômetros começam do zero. O modo reforço legado continua restrito à conta 1.
 

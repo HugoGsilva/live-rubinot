@@ -1,7 +1,7 @@
 //! A janela (egui, sem navegador embutido). Roda num processo próprio, aberto pelo processo de
 //! fundo: fechar a janela encerra este processo e libera toda a memória do driver de vídeo.
 use crate::ipc::{self, Cliente};
-use crate::motor::{Chat, Cmd, Estado, EstadoConta, Fase};
+use crate::motor::{Atualizacao, Chat, Cmd, Estado, EstadoConta, Fase};
 use crate::store::Perfil;
 use eframe::egui::{self, Color32, CornerRadius, RichText, Stroke, Vec2};
 use std::sync::atomic::Ordering;
@@ -70,7 +70,8 @@ impl eframe::App for App {
         egui::CentralPanel::default().frame(egui::Frame::new().fill(FUNDO).inner_margin(18)).show(ui, |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 cabecalho(ui);
-                ui.add_space(12.0);
+                versao(ui, &e.atualizacao, &self.cliente);
+                ui.add_space(8.0);
                 let ocupado = e.contas.iter().any(|c| c.autorizando() || c.fase == Fase::Iniciando);
                 for p in Perfil::TODOS {
                     let c = &e.contas[p.indice()];
@@ -385,6 +386,38 @@ fn linha_opcao(ui: &mut egui::Ui, valor: &mut bool, titulo: &str, ajuda: &str, m
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if alternar(ui, valor).changed() {
                 mudar(*valor);
+            }
+        });
+    });
+}
+
+fn versao(ui: &mut egui::Ui, a: &Atualizacao, cliente: &Cliente) {
+    let (cor, texto) = match a {
+        Atualizacao::Indisponivel | Atualizacao::Parada => (SUAVE, String::new()),
+        Atualizacao::Procurando => (SUAVE, "Procurando…".into()),
+        Atualizacao::Baixando(v) => (AMARELO, format!("Baixando a v{v}. O app vai reiniciar.")),
+        Atualizacao::EmDia(hora) => (VERDE, format!("É a mais recente (visto às {hora})")),
+        Atualizacao::Falhou => (VERMELHO, "Não deu certo. Tente de novo.".into()),
+    };
+    let ocupado = matches!(a, Atualizacao::Indisponivel | Atualizacao::Procurando | Atualizacao::Baixando(_));
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.set_width(ui.available_width() - 176.0);
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.label(RichText::new(concat!("Versão ", env!("CARGO_PKG_VERSION"))).size(12.0).color(SUAVE));
+            if !texto.is_empty() {
+                ui.label(RichText::new(texto).size(11.5).color(cor));
+            }
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let r = ui.add_enabled(!ocupado, egui::Button::new("Procurar atualização"));
+            if r.on_disabled_hover_text(match a {
+                Atualizacao::Indisponivel => "Só a cópia instalada se atualiza",
+                _ => "Aguarde",
+            })
+            .clicked()
+            {
+                cliente.enviar(Cmd::ProcurarAtualizacao);
             }
         });
     });

@@ -1,12 +1,12 @@
-//! Atualização automática (Windows com tela, só a cópia instalada). A cada 6 h lê o `versao.txt`
+//! Atualização (Windows com tela, só a cópia instalada). A cada 6 h, ou pelo botão, lê o `versao.txt`
 //! do último Release no GitHub ("0.3.0 <sha256 do .exe>"). Se for mais novo, baixa o .exe, confere o
 //! SHA-256, troca o arquivo instalado (o .exe em uso pode ser renomeado, não sobrescrito) e abre a
 //! versão nova, que espera esta fechar antes de assumir.
-use crate::motor::Shared;
+use crate::motor::{Atualizacao, Shared};
 use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const REPO: &str = "HugoGsilva/live-rubinot";
 const EXE: &str = "LiveRubinot.exe";
@@ -33,25 +33,40 @@ pub fn iniciar(sh: Arc<Shared>, sair: impl Fn() + Send + 'static) {
                 .user_agent(concat!("LiveRubinot/", env!("CARGO_PKG_VERSION")))
                 .build()
                 .into();
+            sh.atualizacao(Atualizacao::Parada);
             // Deixa o app conectar primeiro
-            std::thread::sleep(Duration::from_secs(120));
+            let mut proxima = Instant::now() + Duration::from_secs(120);
             loop {
-                match verificar(&agent) {
+                let manual = sh.atualizacao_pedida();
+                if !manual && Instant::now() < proxima {
+                    std::thread::sleep(Duration::from_millis(500));
+                    continue;
+                }
+                sh.atualizacao(Atualizacao::Procurando);
+                let resultado = match verificar(&agent) {
                     Ok(Some(nova)) => {
                         sh.log(format!("atualizando para a v{}…", nova.versao));
-                        match aplicar(&agent, &nova) {
+                        sh.atualizacao(Atualizacao::Baixando(nova.versao.clone()));
+                        match aplicar(&agent, &nova, manual) {
                             Ok(()) => {
                                 sh.log("versão nova aberta; fechando esta");
                                 sair();
                                 return;
                             }
-                            Err(e) => sh.log(format!("atualização: {e}")),
+                            Err(e) => Err(format!("atualização: {e}")),
                         }
                     }
-                    Ok(None) => {}
-                    Err(e) => sh.log(format!("procurar atualização: {e}")),
-                }
-                std::thread::sleep(INTERVALO);
+                    Ok(None) => Ok(()),
+                    Err(e) => Err(format!("procurar atualização: {e}")),
+                };
+                sh.atualizacao(match resultado {
+                    Ok(()) => Atualizacao::EmDia(crate::util::agora_hms()),
+                    Err(e) => {
+                        sh.log(e);
+                        Atualizacao::Falhou
+                    }
+                });
+                proxima = Instant::now() + INTERVALO;
             }
         })
         .ok();
@@ -77,7 +92,7 @@ fn verificar(agent: &ureq::Agent) -> Result<Option<Nova>, String> {
     Ok(Some(Nova { versao: versao.trim_start_matches('v').to_string(), sha256: sha256.to_ascii_lowercase() }))
 }
 
-fn aplicar(agent: &ureq::Agent, nova: &Nova) -> Result<(), String> {
+fn aplicar(agent: &ureq::Agent, nova: &Nova, mostrar: bool) -> Result<(), String> {
     let destino = crate::instalar::exe_instalado().ok_or("pasta de instalação desconhecida")?;
     let url = format!("https://github.com/{REPO}/releases/download/v{}/{EXE}", nova.versao);
     let mut r = agent.get(url.as_str()).call().map_err(|e| e.to_string())?;
@@ -91,11 +106,12 @@ fn aplicar(agent: &ureq::Agent, nova: &Nova) -> Result<(), String> {
     if crate::util::sha256_hex(&bytes).as_deref() != Some(nova.sha256.as_str()) {
         return Err("o SHA-256 do arquivo baixado não confere; ignorado".into());
     }
-    trocar(&destino, &bytes)
+    trocar(&destino, &bytes, mostrar)
 }
 
-/// LiveRubinot.exe → .exe.old, o novo no lugar e abre; se algo falhar, desfaz
-fn trocar(destino: &Path, bytes: &[u8]) -> Result<(), String> {
+/// LiveRubinot.exe → .exe.old, o novo no lugar e abre; se algo falhar, desfaz. `mostrar` reabre a
+/// janela (quem clicou no botão está olhando para ela)
+fn trocar(destino: &Path, bytes: &[u8], mostrar: bool) -> Result<(), String> {
     let novo = destino.with_extension("exe.new");
     let velho = destino.with_extension("exe.old");
     std::fs::write(&novo, bytes).map_err(|e| format!("gravar: {e}"))?;
@@ -110,10 +126,28 @@ fn trocar(destino: &Path, bytes: &[u8]) -> Result<(), String> {
         return Err(format!("colocar o .exe novo: {e}"));
     }
     let pid = std::process::id().to_string();
-    if let Err(e) = Command::new(destino).args(["--minimizado", "--esperar", &pid]).spawn() {
+    let mut abrir = Command::new(destino);
+    abrir.args(["--esperar", &pid]);
+    if !mostrar {
+        abrir.arg("--minimizado");
+    }
+    if let Err(e) = abrir.spawn() {
         let _ = std::fs::remove_file(destino);
         let _ = std::fs::rename(&velho, destino);
         return Err(format!("abrir a versão nova: {e}"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Lê o Release de verdade: cargo test -- --ignored
+    #[test]
+    #[ignore = "usa a rede"]
+    fn versao_txt_do_release_e_legivel() {
+        let agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
+        assert!(verificar(&agent).is_ok());
+    }
 }

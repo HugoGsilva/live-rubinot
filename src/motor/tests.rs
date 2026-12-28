@@ -207,6 +207,27 @@ fn comandos_ipc_cancelamento_e_resposta_tardia() {
 }
 
 #[test]
+fn botao_de_atualizar_so_age_quando_a_rotina_esta_livre() {
+    let m = Motor { sh: app(duas_contas()), tx: [mpsc::channel().0, mpsc::channel().0] };
+    let clicar = |antes: Atualizacao| {
+        m.sh.atualizacao(antes);
+        let json = serde_json::to_string(&Cmd::ProcurarAtualizacao).unwrap();
+        m.enviar(serde_json::from_str(&json).unwrap());
+        let foto: Estado = serde_json::from_str(&serde_json::to_string(&m.sh.foto()).unwrap()).unwrap();
+        foto.atualizacao
+    };
+    for livre in [Atualizacao::Parada, Atualizacao::EmDia("10:00:00".into()), Atualizacao::Falhou] {
+        assert_eq!(clicar(livre), Atualizacao::Procurando);
+        assert!(m.sh.atualizacao_pedida());
+    }
+    for ocupada in [Atualizacao::Indisponivel, Atualizacao::Baixando("9.9.9".into())] {
+        assert_eq!(clicar(ocupada.clone()), ocupada);
+        assert!(!m.sh.atualizacao_pedida());
+    }
+    assert!(m.sh.foto().contas.iter().all(EstadoConta::contando));
+}
+
+#[test]
 fn codigo_de_uma_conta_por_vez() {
     let mut e = Estado::novo(Config::default());
     for c in &mut e.contas {

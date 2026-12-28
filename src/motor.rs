@@ -32,6 +32,19 @@ pub enum Chat {
     LoginRecusado,
 }
 
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Atualizacao {
+    /// Não é a cópia instalada (ou é o modo terminal): aqui o app não se atualiza
+    Indisponivel,
+    Parada,
+    Procurando,
+    Baixando(String),
+    /// Hora da checagem, para um resultado antigo não passar por atual
+    EmDia(String),
+    Falhou,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct EstadoConta {
     pub fase: Fase,
@@ -84,11 +97,19 @@ pub struct Estado {
     pub log: VecDeque<String>,
     pub foco: u64,
     pub ram_mb: Option<u64>,
+    pub atualizacao: Atualizacao,
 }
 
 impl Estado {
     fn novo(cfg: Config) -> Self {
-        Self { contas: Perfil::TODOS.map(|_| EstadoConta::novo(Fase::Iniciando)), cfg, log: VecDeque::new(), foco: 0, ram_mb: None }
+        Self {
+            contas: Perfil::TODOS.map(|_| EstadoConta::novo(Fase::Iniciando)),
+            cfg,
+            log: VecDeque::new(),
+            foco: 0,
+            ram_mb: None,
+            atualizacao: Atualizacao::Indisponivel,
+        }
     }
 
     fn iniciar_login(&mut self, p: Perfil) -> bool {
@@ -167,6 +188,17 @@ impl Shared {
     pub fn pedir_foco(&self) {
         self.mudar(|e| e.foco += 1);
     }
+
+    #[cfg_attr(not(feature = "gui"), allow(dead_code))]
+    pub fn atualizacao(&self, nova: Atualizacao) {
+        self.mudar(|e| e.atualizacao = nova);
+    }
+
+    /// Alguém clicou em "Procurar atualização" (só a rotina de atualização tira deste estado)
+    #[cfg_attr(not(feature = "gui"), allow(dead_code))]
+    pub fn atualizacao_pedida(&self) -> bool {
+        self.mudar(|e| e.atualizacao == Atualizacao::Procurando)
+    }
 }
 
 #[derive(Clone)]
@@ -225,6 +257,7 @@ pub enum Cmd {
     Trocar(Perfil, String),
     Reforco(bool),
     IniciarComWindows(bool),
+    ProcurarAtualizacao,
 }
 
 #[cfg_attr(not(feature = "gui"), allow(dead_code))]
@@ -304,6 +337,14 @@ impl Motor {
                     Ok(()) => self.sh.mudar(|e| e.cfg.iniciar_com_windows = b),
                     Err(e) => self.sh.log(format!("iniciar com o Windows: {e}")),
                 }
+                return;
+            }
+            Cmd::ProcurarAtualizacao => {
+                self.sh.mudar(|e| {
+                    if matches!(e.atualizacao, Atualizacao::Parada | Atualizacao::EmDia(_) | Atualizacao::Falhou) {
+                        e.atualizacao = Atualizacao::Procurando;
+                    }
+                });
                 return;
             }
         };
