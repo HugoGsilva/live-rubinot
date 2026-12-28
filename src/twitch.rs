@@ -1,5 +1,5 @@
-//! Tudo o que fala com a Twitch por HTTP: login por código (app de TV), lista de lives do time
-//! rubinot e o "modo reforço" (finge o player sem baixar vídeo e manda o minuto assistido).
+//! Tudo o que fala com a Twitch por HTTP: login por código (app de TV), lista de lives com
+//! !rubinot e o "modo reforço" (finge o player sem baixar vídeo e manda o minuto assistido).
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -13,6 +13,10 @@ const WEB_ID: &str = "kimne78kx3ncx6brgo4mv6wki5h1ko";
 const WEB_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36";
 const PLAYBACK_HASH: &str = "ed230aa1e33e07eebb8928504583da78a5173989fadfb1ac94be06a04f3cdbe9";
 const TIME: &str = "rubinot";
+/// Onde os streamers do RubinOT transmitem (a Twitch não tem categoria própria do jogo)
+const CATEGORIA: &str = "Tibia";
+/// Escolha automática sempre que estiver ao vivo com !rubinot (canal com pontos em dobro no jogo)
+pub const PREFERIDO: &str = "paulynhatv";
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Token {
@@ -83,6 +87,51 @@ fn curto(t: &str) -> String {
 
 fn token_de(v: &Value) -> Token {
     Token { access_token: s(&v["access_token"]), refresh_token: v["refresh_token"].as_str().map(String::from) }
+}
+
+fn live_de(n: &Value) -> Option<Live> {
+    n["stream"].as_object()?;
+    let titulo = n["broadcastSettings"]["title"].as_str().unwrap_or_default();
+    if !titulo.to_lowercase().contains("!rubinot") {
+        return None;
+    }
+    Some(Live {
+        login: s(&n["login"]),
+        channel_id: s(&n["id"]),
+        broadcast_id: s(&n["stream"]["id"]),
+        titulo: titulo.to_string(),
+        viewers: n["stream"]["viewersCount"].as_u64().unwrap_or(0),
+        game_id: s(&n["stream"]["game"]["id"]),
+        game: s(&n["stream"]["game"]["name"]),
+    })
+}
+
+/// O time vem primeiro (a escolha automática usa o topo se o PREFERIDO estiver fora); cada grupo vai
+/// da maior para a menor
+fn lives_de(v: &Value) -> Result<(Vec<Live>, Option<String>), String> {
+    let d = &v["data"];
+    let erro = v.get("errors").map(|e| format!("GQL: {}", curto(&e.to_string())));
+    if let Some(e) = &erro
+        && d["team"].is_null()
+    {
+        return Err(e.clone());
+    }
+    let extrair = |lista: &Value, caminho: &str| -> Vec<Live> {
+        lista.as_array().into_iter().flatten().filter_map(|n| live_de(n.pointer(caminho)?)).collect()
+    };
+    let time = extrair(&d["team"]["members"]["edges"], "/node");
+    let mut outras = extrair(&d["game"]["streams"]["edges"], "/node/broadcaster");
+    outras.extend(extrair(&d["users"], ""));
+    let mut lives: Vec<Live> = Vec::new();
+    for mut grupo in [time, outras] {
+        grupo.sort_by_key(|l| std::cmp::Reverse(l.viewers));
+        for l in grupo {
+            if lives.iter().all(|x| x.login != l.login) {
+                lives.push(l);
+            }
+        }
+    }
+    Ok((lives, erro))
 }
 
 impl Twitch {
@@ -201,45 +250,22 @@ impl Twitch {
         r.body_mut().read_json().map_err(err)
     }
 
-    /// Lives do time rubinot com !rubinot no título, da maior para a menor
-    pub fn lives(&self, canal_fixo: Option<&str>) -> Result<Vec<Live>, String> {
+    /// Lives com !rubinot no título: as do time rubinot e as da categoria Tibia, porque muitos
+    /// streamers do RubinOT não estão no time. `atuais` são os canais em uso; eles e o PREFERIDO são buscados
+    /// também pelo login, para não dependerem das 100 maiores. O segundo valor é um erro parcial.
+    pub fn lives(&self, canal_fixo: Option<&str>, atuais: &[String]) -> Result<(Vec<Live>, Option<String>), String> {
         const CAMPOS: &str = "id login broadcastSettings{title} stream{id viewersCount game{id name}}";
+        let logins: Vec<&str> = atuais.iter().map(String::as_str).chain([PREFERIDO]).collect();
         let q = match canal_fixo {
-            Some(c) => ["query{user(login:", &Value::from(c).to_string(), "){", CAMPOS, "}}"].concat(),
-            None => ["query{team(name:\"", TIME, "\"){members(first:100){edges{node{", CAMPOS, "}}}}}"].concat(),
+            Some(c) => format!("query{{users(logins:{}){{{CAMPOS}}}}}", json!([c])),
+            None => format!(
+                "query{{team(name:\"{TIME}\"){{members(first:100){{edges{{node{{{CAMPOS}}}}}}}}} \
+                 game(name:\"{CATEGORIA}\"){{streams(first:100){{edges{{node{{broadcaster{{{CAMPOS}}}}}}}}}}} \
+                 users(logins:{}){{{CAMPOS}}}}}",
+                json!(logins)
+            ),
         };
-        let v = self.gql(&json!({ "query": q }), None)?;
-        if let Some(e) = v.get("errors") {
-            return Err(format!("GQL: {}", curto(&e.to_string())));
-        }
-        let nodes: Vec<&Value> = match canal_fixo {
-            Some(_) => vec![&v["data"]["user"]],
-            None => v["data"]["team"]["members"]["edges"]
-                .as_array()
-                .map(|a| a.iter().map(|e| &e["node"]).collect())
-                .unwrap_or_default(),
-        };
-        let mut lives: Vec<Live> = nodes
-            .into_iter()
-            .filter_map(|n| {
-                n["stream"].as_object()?;
-                let titulo = n["broadcastSettings"]["title"].as_str().unwrap_or_default();
-                if !titulo.to_lowercase().contains("!rubinot") {
-                    return None;
-                }
-                Some(Live {
-                    login: s(&n["login"]),
-                    channel_id: s(&n["id"]),
-                    broadcast_id: s(&n["stream"]["id"]),
-                    titulo: titulo.to_string(),
-                    viewers: n["stream"]["viewersCount"].as_u64().unwrap_or(0),
-                    game_id: s(&n["stream"]["game"]["id"]),
-                    game: s(&n["stream"]["game"]["name"]),
-                })
-            })
-            .collect();
-        lives.sort_by(|a, b| b.viewers.cmp(&a.viewers));
-        Ok(lives)
+        lives_de(&self.gql(&json!({ "query": q }), None)?)
     }
 
     fn texto(&self, url: &str) -> Result<String, String> {
@@ -379,5 +405,91 @@ impl Twitch {
             200 | 204 => Ok(()),
             c => Err(format!("minuto assistido HTTP {c}")),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn canal(login: &str, titulo: &str, viewers: u64) -> Value {
+        json!({ "id": login, "login": login, "broadcastSettings": { "title": titulo },
+            "stream": { "id": "1", "viewersCount": viewers, "game": { "id": "19619", "name": "Tibia" } } })
+    }
+
+    fn logins(v: &Value) -> Vec<String> {
+        lives_de(v).unwrap().0.into_iter().map(|l| l.login).collect()
+    }
+
+    #[test]
+    fn lista_inclui_quem_esta_fora_do_time_e_mantem_o_time_na_frente() {
+        let offline = json!({ "id": "x", "login": "x", "broadcastSettings": { "title": "!rubinot" }, "stream": null });
+        let v = json!({ "data": {
+            "team": { "members": { "edges": [
+                { "node": canal("time_menor", "!rubinot", 10) },
+                { "node": canal("time_maior", "DROPS !RubinOT", 20) },
+                { "node": canal("sem_comando", "RubinOT", 99) },
+                { "node": offline },
+            ] } },
+            "game": { "streams": { "edges": [
+                { "node": { "broadcaster": canal("fora", "RubinOT [+18] !RubinOT", 3786) } },
+                { "node": { "broadcaster": canal("time_maior", "DROPS !RubinOT", 20) } },
+                { "node": { "broadcaster": canal("outro_ot", "!discord", 5000) } },
+                { "node": { "broadcaster": null } },
+            ] } },
+            "users": [canal("fora", "RubinOT [+18] !RubinOT", 3786), canal("em_uso", "!rubinot", 3), null],
+        } });
+        assert_eq!(logins(&v), ["time_maior", "time_menor", "fora", "em_uso"]);
+    }
+
+    #[test]
+    fn falha_na_categoria_preserva_o_time_e_o_canal_em_uso() {
+        let mut v = json!({
+            "errors": [{ "message": "failed integrity check", "path": ["game", "streams"] }],
+            "data": {
+                "team": { "members": { "edges": [{ "node": canal("time", "!rubinot", 10) }] } },
+                "game": { "streams": null },
+                "users": [canal("em_uso", "!rubinot", 3)],
+            }
+        });
+        assert_eq!(logins(&v), ["time", "em_uso"]);
+        assert!(lives_de(&v).unwrap().1.is_some());
+        v["data"]["team"] = Value::Null;
+        assert!(lives_de(&v).is_err());
+    }
+
+    #[test]
+    fn canal_fixo_usa_a_mesma_leitura() {
+        assert_eq!(logins(&json!({ "data": { "users": [canal("fixo", "!rubinot", 1)] } })), ["fixo"]);
+        assert!(logins(&json!({ "data": { "users": [null] } })).is_empty());
+    }
+
+    // Sem !rubinot no título não há Live Coins: nem o canal preferido entra na lista.
+    #[test]
+    fn canal_preferido_sem_o_comando_no_titulo_fica_fora() {
+        let resposta = |titulo: &str| {
+            json!({ "data": {
+                "team": { "members": { "edges": [{ "node": canal("time", "!rubinot", 10) }] } },
+                "game": { "streams": { "edges": [{ "node": { "broadcaster": canal(PREFERIDO, titulo, 3786) } }] } },
+                "users": [canal(PREFERIDO, titulo, 3786)],
+            } })
+        };
+        assert_eq!(logins(&resposta("Asterian - !RubinOT")), ["time", PREFERIDO]);
+        for titulo in ["Asterian - RubinOT", "DROPS ON", ""] {
+            assert_eq!(logins(&resposta(titulo)), ["time"], "{titulo}");
+        }
+    }
+
+    // Consulta de verdade: cargo test -- --ignored --nocapture
+    #[test]
+    #[ignore = "usa a rede"]
+    fn consulta_real() {
+        let (lives, erro) = Twitch::new().lives(None, &["paulynhatv".into()]).unwrap();
+        assert_eq!(erro, None);
+        for l in &lives {
+            println!("{} ({}) {}", l.login, l.viewers, l.titulo);
+        }
+        assert!(!lives.is_empty());
+        Twitch::new().lives(Some("paulynhatv"), &[]).unwrap();
     }
 }

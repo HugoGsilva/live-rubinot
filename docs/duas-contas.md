@@ -7,7 +7,7 @@
 3. Confira o nome e o indicador **Chat conectado** em cada cartão. Quando houver várias lives elegíveis, clique no nome do canal para selecionar outra live. É possível escolher o mesmo canal nos dois cartões.
 4. Feche a janela para deixar as contas em segundo plano. Clique no ícone perto do relógio para reabrir. **Sair** no cartão desconecta apenas aquela conta e apaga o login dela. **Sair** no menu do ícone encerra o aplicativo e mantém os logins salvos.
 
-A seleção automática prioriza a maior audiência com `!rubinot` no título e mantém a live escolhida enquanto ela for elegível. Se terminar, o aplicativo procura outra. A escolha pelo cartão vale durante a sessão. Os logins sobrevivem ao reinício e os cronômetros começam do zero. O modo reforço legado continua restrito à conta 1.
+A lista reúne as lives com `!rubinot` no título do time RubinOT da Twitch e das 100 maiores da categoria Tibia, porque muitos streamers não estão no time. A seleção automática vai para `paulynhatv`, canal com pontos em dobro no jogo, sempre que ela estiver ao vivo com `!rubinot` no título. Sem ela, prioriza a maior audiência do time e usa as demais se ninguém do time estiver ao vivo. Uma live escolhida no cartão é mantida enquanto for elegível. Se terminar, o aplicativo procura outra. A escolha pelo cartão vale durante a sessão. Os logins sobrevivem ao reinício e os cronômetros começam do zero. O modo reforço legado continua restrito à conta 1.
 
 Os tempos e as estimativas são individuais. O app acompanha o chat em segundo plano, sem exibir vídeo. Para verificar créditos, consulte a [Live Store do RubinOT](https://wiki.rubinot.com/pt-BR/live-store) e confira o vínculo e o personagem online de cada conta.
 

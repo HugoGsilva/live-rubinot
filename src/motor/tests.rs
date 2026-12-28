@@ -113,14 +113,51 @@ fn pausa_suspensao_e_troca_exigem_chat_do_canal_certo() {
 #[test]
 fn escolha_manual_persiste_ate_a_live_terminar() {
     let lista = [live("a"), live("b")];
-    let primeira = escolher(None, None, &lista).unwrap();
+    let primeira = escolher(None, false, None, &lista).unwrap();
     assert_eq!(primeira.login, "a");
-    let segunda = escolher(Some(primeira), Some("b"), &lista).unwrap();
+    let segunda = escolher(Some(primeira), false, Some("b"), &lista).unwrap();
     assert_eq!(segunda.login, "b");
-    assert_eq!(escolher(Some(segunda), None, &lista), Some(segunda));
-    assert_eq!(escolher(Some(segunda), Some("inexistente"), &lista), Some(segunda));
-    assert_eq!(escolher(Some(segunda), None, &lista[..1]), Some(primeira));
-    assert!(escolher(Some(primeira), None, &[]).is_none());
+    for manual in [true, false] {
+        assert_eq!(escolher(Some(segunda), manual, None, &lista), Some(segunda));
+        assert_eq!(escolher(Some(segunda), manual, Some("inexistente"), &lista), Some(segunda));
+        assert_eq!(escolher(Some(segunda), manual, None, &lista[..1]), Some(primeira));
+    }
+    assert!(escolher(Some(primeira), true, None, &[]).is_none());
+}
+
+// O laço real vai para o canal preferido quando ele abre, mas não tira quem escolheu outro à mão.
+#[test]
+fn canal_preferido_vence_o_automatico_e_respeita_a_escolha_manual() {
+    let sh = app(Estado::novo(Config::default()));
+    let lista = Arc::new(Mutex::new(Some(Arc::new(vec![live("a"), live("b")]))));
+    let publicar = |nomes: &[&str]| *lista.lock().unwrap() = Some(Arc::new(nomes.iter().map(|n| live(n)).collect()));
+    let perfil = Perfil::Um;
+    let geracao = sh.mudar(|e| e.reservar(perfil, conta("1"))).unwrap();
+    let ctx = Contexto { app: sh.clone(), perfil };
+    let token = Token { access_token: "falso".into(), refresh_token: None };
+    let chat = Arc::new(ChatConta { ctx: ctx.clone(), geracao, login: "usuario1".into(), token: Mutex::new("falso".into()) });
+    let (tx, rx) = mpsc::channel();
+    let (irc, eventos) = mpsc::channel();
+    let arquivo = Credencial::nova(&std::env::temp_dir().join(crate::twitch::hex(12)), perfil);
+    let motor = MotorConta { ctx, rx, lista: lista.clone(), tw: Twitch::new(), arquivo };
+    let tarefa = std::thread::spawn(move || rodando(&motor, &conta("1"), token, chat, irc));
+    let esperar = |nome: &str| {
+        let comando = eventos.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(matches!(comando, IrcCmd::Canal(Some(c)) if c == nome), "esperava {nome}");
+    };
+    esperar("a");
+    publicar(&["a", "b", PREFERIDO]);
+    esperar(PREFERIDO);
+    tx.send(Cmd::Trocar(perfil, "b".into())).unwrap();
+    esperar("b");
+    publicar(&["a", "b", PREFERIDO]);
+    assert!(eventos.recv_timeout(Duration::from_millis(2500)).is_err());
+    publicar(&["a", PREFERIDO]);
+    esperar(PREFERIDO);
+    publicar(&["a", "b"]);
+    esperar("a");
+    tx.send(Cmd::Sair(perfil)).unwrap();
+    tarefa.join().unwrap();
 }
 
 #[test]

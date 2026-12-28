@@ -1,7 +1,7 @@
 //! O "motor": login, escolha do canal a cada minuto, modo reforço e o estado que a tela mostra.
 use crate::irc::{self, IrcCmd};
 use crate::store::{self, Config, Credencial, Perfil};
-use crate::twitch::{Conta, Hls, Live, Token, Twitch, Validacao};
+use crate::twitch::{Conta, Hls, Live, PREFERIDO, Token, Twitch, Validacao};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -352,10 +352,18 @@ fn catalogo(sh: Arc<Shared>, canal: Option<String>, perfis: Vec<Perfil>) -> Cata
             if !suspenso && Instant::now() < proxima {
                 continue;
             }
-            let intervalo = match tw.lives(canal.as_deref()) {
-                Ok(lives) => {
+            let atuais: Vec<String> =
+                sh.mudar(|e| perfis.iter().filter_map(|p| e.contas[p.indice()].live.as_ref()).map(|l| l.login.clone()).collect());
+            let intervalo = match tw.lives(canal.as_deref(), &atuais) {
+                Ok((lives, erro)) => {
                     *saida.lock().unwrap() = Some(Arc::new(lives));
-                    60
+                    match erro {
+                        Some(e) => {
+                            sh.log(format!("lista de lives incompleta: {e}"));
+                            20
+                        }
+                        None => 60,
+                    }
                 }
                 Err(e) => {
                     sh.log(format!("lista de lives ({}): {e}", canal.as_deref().unwrap_or("time")));
@@ -368,10 +376,15 @@ fn catalogo(sh: Arc<Shared>, canal: Option<String>, perfis: Vec<Perfil>) -> Cata
     lista
 }
 
-fn escolher<'a>(atual: Option<&Live>, pedido: Option<&str>, lista: &'a [Live]) -> Option<&'a Live> {
+/// Ordem: o pedido, a live escolhida à mão, o canal preferido, a live atual e o topo da lista
+fn escolher<'a>(atual: Option<&Live>, manual: bool, pedido: Option<&str>, lista: &'a [Live]) -> Option<&'a Live> {
+    let achar = |nome: &str| lista.iter().find(|l| l.login == nome);
+    let atual = atual.and_then(|a| achar(&a.login));
     pedido
-        .and_then(|nome| lista.iter().find(|l| l.login == nome))
-        .or_else(|| atual.and_then(|a| lista.iter().find(|l| l.login == a.login)))
+        .and_then(achar)
+        .or(atual.filter(|_| manual))
+        .or_else(|| achar(PREFERIDO))
+        .or(atual)
         .or_else(|| lista.first())
 }
 
@@ -540,6 +553,7 @@ fn rodando(motor: &MotorConta, conta: &Conta, mut token: Token, chat: Arc<ChatCo
     let MotorConta { ctx: sh, rx, tw, lista, arquivo } = motor;
     let mut anterior = None;
     let mut live: Option<Live> = None;
+    let mut manual = false;
     let mut hls = Hls::default();
     let mut spade_url: Option<String> = None;
     let mut avisou_sem_live = false;
@@ -571,7 +585,10 @@ fn rodando(motor: &MotorConta, conta: &Conta, mut token: Token, chat: Arc<ChatCo
         if let Some(lives) = ultima
             && (pedido.is_some() || anterior.as_ref().is_none_or(|a| !Arc::ptr_eq(a, &lives)))
         {
-            let nova = escolher(live.as_ref(), pedido.as_deref(), &lives).cloned();
+            let nova = escolher(live.as_ref(), manual, pedido.as_deref(), &lives).cloned();
+            // A escolha à mão vale até a live terminar
+            let login = nova.as_ref().map(|l| l.login.as_str());
+            manual = login.is_some() && (login == pedido.as_deref() || (manual && login == live.as_ref().map(|l| l.login.as_str())));
             sh.mudar(|c| c.canais = lives.iter().map(|l| l.login.clone()).collect());
             anterior = Some(lives);
             if nova.as_ref().map(|l| &l.login) != live.as_ref().map(|l| &l.login) {
