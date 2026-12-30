@@ -111,6 +111,16 @@ fn pausa_suspensao_e_troca_exigem_chat_do_canal_certo() {
 }
 
 #[test]
+fn preferidos_seguem_a_ordem() {
+    let [primeiro, reserva] = PREFERIDOS;
+    let lista = [live("a"), live(reserva), live(primeiro)];
+    assert_eq!(escolher(None, false, None, &lista).unwrap().login, primeiro);
+    assert_eq!(escolher(Some(&lista[1]), false, None, &lista).unwrap().login, primeiro);
+    assert_eq!(escolher(Some(&lista[1]), true, None, &lista).unwrap().login, reserva);
+    assert_eq!(escolher(None, false, None, &lista[..2]).unwrap().login, reserva);
+}
+
+#[test]
 fn escolha_manual_persiste_ate_a_live_terminar() {
     let lista = [live("a"), live("b")];
     let primeira = escolher(None, false, None, &lista).unwrap();
@@ -146,14 +156,14 @@ fn canal_preferido_vence_o_automatico_e_respeita_a_escolha_manual() {
         assert!(matches!(comando, IrcCmd::Canal(Some(c)) if c == nome), "esperava {nome}");
     };
     esperar("a");
-    publicar(&["a", "b", PREFERIDO]);
-    esperar(PREFERIDO);
+    publicar(&["a", "b", PREFERIDOS[0]]);
+    esperar(PREFERIDOS[0]);
     tx.send(Cmd::Trocar(perfil, "b".into())).unwrap();
     esperar("b");
-    publicar(&["a", "b", PREFERIDO]);
+    publicar(&["a", "b", PREFERIDOS[0]]);
     assert!(eventos.recv_timeout(Duration::from_millis(2500)).is_err());
-    publicar(&["a", PREFERIDO]);
-    esperar(PREFERIDO);
+    publicar(&["a", PREFERIDOS[0]]);
+    esperar(PREFERIDOS[0]);
     publicar(&["a", "b"]);
     esperar("a");
     tx.send(Cmd::Sair(perfil)).unwrap();

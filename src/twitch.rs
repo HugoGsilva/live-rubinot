@@ -15,8 +15,8 @@ const PLAYBACK_HASH: &str = "ed230aa1e33e07eebb8928504583da78a5173989fadfb1ac94b
 const TIME: &str = "rubinot";
 /// Onde os streamers do RubinOT transmitem (a Twitch não tem categoria própria do jogo)
 const CATEGORIA: &str = "Tibia";
-/// Escolha automática sempre que estiver ao vivo com !rubinot (canal com pontos em dobro no jogo)
-pub const PREFERIDO: &str = "paulynhatv";
+/// Escolha automática quando estiverem ao vivo com !rubinot, em ordem: o primeiro é o canal com pontos em dobro no jogo
+pub const PREFERIDOS: [&str; 2] = ["rubini", "paulynhatv"];
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Token {
@@ -106,7 +106,7 @@ fn live_de(n: &Value) -> Option<Live> {
     })
 }
 
-/// O time vem primeiro (a escolha automática usa o topo se o PREFERIDO estiver fora); cada grupo vai
+/// O time vem primeiro (a escolha automática usa o topo se os PREFERIDOS estiverem fora); cada grupo vai
 /// da maior para a menor
 fn lives_de(v: &Value) -> Result<(Vec<Live>, Option<String>), String> {
     let d = &v["data"];
@@ -251,11 +251,11 @@ impl Twitch {
     }
 
     /// Lives com !rubinot no título: as do time rubinot e as da categoria Tibia, porque muitos
-    /// streamers do RubinOT não estão no time. `atuais` são os canais em uso; eles e o PREFERIDO são buscados
+    /// streamers do RubinOT não estão no time. `atuais` são os canais em uso; eles e os PREFERIDOS são buscados
     /// também pelo login, para não dependerem das 100 maiores. O segundo valor é um erro parcial.
     pub fn lives(&self, canal_fixo: Option<&str>, atuais: &[String]) -> Result<(Vec<Live>, Option<String>), String> {
         const CAMPOS: &str = "id login broadcastSettings{title} stream{id viewersCount game{id name}}";
-        let logins: Vec<&str> = atuais.iter().map(String::as_str).chain([PREFERIDO]).collect();
+        let logins: Vec<&str> = atuais.iter().map(String::as_str).chain(PREFERIDOS).collect();
         let q = match canal_fixo {
             Some(c) => format!("query{{users(logins:{}){{{CAMPOS}}}}}", json!([c])),
             None => format!(
@@ -470,11 +470,11 @@ mod tests {
         let resposta = |titulo: &str| {
             json!({ "data": {
                 "team": { "members": { "edges": [{ "node": canal("time", "!rubinot", 10) }] } },
-                "game": { "streams": { "edges": [{ "node": { "broadcaster": canal(PREFERIDO, titulo, 3786) } }] } },
-                "users": [canal(PREFERIDO, titulo, 3786)],
+                "game": { "streams": { "edges": [{ "node": { "broadcaster": canal(PREFERIDOS[0], titulo, 3786) } }] } },
+                "users": [canal(PREFERIDOS[0], titulo, 3786)],
             } })
         };
-        assert_eq!(logins(&resposta("Asterian - !RubinOT")), ["time", PREFERIDO]);
+        assert_eq!(logins(&resposta("Asterian - !RubinOT")), ["time", PREFERIDOS[0]]);
         for titulo in ["Asterian - RubinOT", "DROPS ON", ""] {
             assert_eq!(logins(&resposta(titulo)), ["time"], "{titulo}");
         }

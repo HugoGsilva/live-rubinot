@@ -1,7 +1,7 @@
 //! O "motor": login, escolha do canal a cada minuto, modo reforço e o estado que a tela mostra.
 use crate::irc::{self, IrcCmd};
 use crate::store::{self, Config, Credencial, Perfil};
-use crate::twitch::{Conta, Hls, Live, PREFERIDO, Token, Twitch, Validacao};
+use crate::twitch::{Conta, Hls, Live, PREFERIDOS, Token, Twitch, Validacao};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -417,14 +417,14 @@ fn catalogo(sh: Arc<Shared>, canal: Option<String>, perfis: Vec<Perfil>) -> Cata
     lista
 }
 
-/// Ordem: o pedido, a live escolhida à mão, o canal preferido, a live atual e o topo da lista
+/// Ordem: o pedido, a live escolhida à mão, os canais preferidos, a live atual e o topo da lista
 fn escolher<'a>(atual: Option<&Live>, manual: bool, pedido: Option<&str>, lista: &'a [Live]) -> Option<&'a Live> {
     let achar = |nome: &str| lista.iter().find(|l| l.login == nome);
     let atual = atual.and_then(|a| achar(&a.login));
     pedido
         .and_then(achar)
         .or(atual.filter(|_| manual))
-        .or_else(|| achar(PREFERIDO))
+        .or_else(|| PREFERIDOS.into_iter().find_map(achar))
         .or(atual)
         .or_else(|| lista.first())
 }
